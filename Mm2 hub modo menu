@@ -1,0 +1,538 @@
+-- MM2 Hub v4.8 (Delta mobile) [menu minimizavel]
+local NI, U2, C3, V3 = Instance.new, UDim2.new, Color3.fromRGB, Vector3.new
+local WH, FT = Color3.new(1, 1, 1), Enum.Font
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
+local RS = game:GetService("ReplicatedStorage")
+local lp = Players.LocalPlayer
+if getgenv().MM2HubUnload then pcall(getgenv().MM2HubUnload) end
+local conns, gui = {}, nil
+local state = { esp = true, gun = true, speed = false, noclip = false, fly = false, infjump = false, afk = true, aimSheriff = false, reach = false }
+local cfg = { speed = 28, fly = 60, lead = 0.08, reach = 12, aimFov = 45 }
+local function track(c) table.insert(conns, c) return c end
+local function char() return lp.Character end
+local function hum() local c = char() return c and c:FindFirstChildOfClass("Humanoid") end
+local function hrp() local c = char() return c and c:FindFirstChild("HumanoidRootPart") end
+local COLORS = {
+Murderer = C3(255, 60, 60),
+Sheriff = C3(60, 120, 255),
+Innocent = C3(70, 220, 110),
+}
+local NAMES = { Murderer = "Assassino", Sheriff = "Xerife", Innocent = "Inocente" }
+local roleCache = {}
+local function setRoles(data)
+if type(data) ~= "table" then return end
+local new = {}
+for name, d in pairs(data) do
+if type(d) == "table" and d.Role then new[name] = d.Role end
+end
+roleCache = new
+end
+local function refreshRoles()
+task.spawn(function()
+local ok, data = pcall(function()
+return RS.Remotes.Extras.GetPlayerData:InvokeServer()
+end)
+if ok then setRoles(data) end
+end)
+end
+do
+local ok, ev = pcall(function() return RS.Remotes.Gameplay.PlayerDataChanged end)
+if ok and ev and ev:IsA("RemoteEvent") then
+track(ev.OnClientEvent:Connect(function(data) setRoles(data) end))
+end
+end
+local function getRoleName(p)
+local function has(n)
+return (p.Backpack and p.Backpack:FindFirstChild(n)) or (p.Character and p.Character:FindFirstChild(n))
+end
+if has("Knife") then return "Murderer" end
+if has("Gun") then return "Sheriff" end
+local r = roleCache[p.Name]
+if r == "Murderer" then return "Murderer" end
+if r == "Sheriff" or r == "Hero" then return "Sheriff" end
+return "Innocent"
+end
+local espObjs, gunObj = {}, nil
+local function destroyAll(o)
+if o then
+for _, v in pairs(o) do pcall(function() v:Destroy() end) end
+end
+end
+local function removeESP(p)
+destroyAll(espObjs[p])
+espObjs[p] = nil
+end
+local function removeGunESP()
+destroyAll(gunObj)
+gunObj = nil
+end
+local function clearESP()
+for p in pairs(espObjs) do removeESP(p) end
+removeGunESP()
+end
+track(Players.PlayerRemoving:Connect(removeESP))
+local function findGun()
+local d = workspace:FindFirstChild("GunDrop", true)
+if d and d:IsA("Model") then d = d.PrimaryPart or d:FindFirstChildWhichIsA("BasePart") end
+if d and d:IsA("BasePart") then return d end
+end
+local function grabGun()
+local drop, root = findGun(), hrp()
+if not drop or not root then return false end
+local back = root.CFrame
+root.CFrame = drop.CFrame + V3(0, 2, 0)
+task.wait(0.4)
+root.CFrame = back
+return true
+end
+track(RunService.Heartbeat:Connect(function()
+local h, r = hum(), hrp()
+if not h or not r then return end
+if state.speed and not state.fly then
+local md = h.MoveDirection
+if md.Magnitude > 0 then
+r.AssemblyLinearVelocity = V3(md.X * cfg.speed, r.AssemblyLinearVelocity.Y, md.Z * cfg.speed)
+end
+end
+if state.fly then
+local cam = workspace.CurrentCamera
+local rel = cam.CFrame:VectorToObjectSpace(h.MoveDirection)
+local dir = cam.CFrame:VectorToWorldSpace(V3(rel.X, 0, rel.Z))
+r.AssemblyLinearVelocity = dir * cfg.fly
+h:ChangeState(Enum.HumanoidStateType.Physics)
+end
+end))
+track(RunService.Stepped:Connect(function()
+if state.noclip and char() then
+for _, v in ipairs(char():GetDescendants()) do
+if v:IsA("BasePart") then v.CanCollide = false end
+end
+end
+end))
+track(UIS.JumpRequest:Connect(function()
+if state.infjump and hum() then hum():ChangeState(Enum.HumanoidStateType.Jumping) end
+end))
+track(lp.Idled:Connect(function()
+if state.afk then
+VirtualUser:CaptureController()
+VirtualUser:ClickButton2(Vector2.new())
+end
+end))
+local aimHits, reachHits, hookOk = 0, 0, false
+local rlog, lastTap = {}, 0
+track(UIS.InputBegan:Connect(function(i)
+if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+lastTap = os.clock()
+end
+end))
+local function ser(v)
+local t = typeof(v)
+if t == "Instance" then return v:GetFullName() end
+if t == "CFrame" or t == "Vector3" then return t end
+return tostring(v)
+end
+local function stabAssist(ev)
+task.wait(0.08)
+local me = hrp()
+if not me then return end
+local best, bd
+for _, p in ipairs(Players:GetPlayers()) do
+local c = p ~= lp and p.Character
+local r = c and c:FindFirstChild("HumanoidRootPart")
+local h = c and c:FindFirstChildOfClass("Humanoid")
+if r and h and h.Health > 0 then
+local d = r.Position - me.Position
+local dist = d.Magnitude
+if dist > 0.1 and dist <= cfg.reach and d.Unit:Dot(me.CFrame.LookVector) > 0.2 and (not bd or dist < bd) then
+best, bd = r, dist
+end
+end
+end
+if best then
+reachHits = reachHits + 1
+pcall(function() ev:FireServer(best) end)
+task.wait(0.2)
+pcall(function() ev:FireServer(best) end)
+end
+end
+getgenv().MM2AimFn3 = function(self, method, args)
+if not (state.aimSheriff or state.reach) or typeof(self) ~= "Instance" or os.clock() - lastTap > 1 then return end
+local ch = lp.Character
+local tool = ch and ch:FindFirstChildOfClass("Tool")
+if not tool then return end
+local parts = {}
+for i = 1, math.min(args.n, 5) do parts[i] = ser(args[i]) end
+local line = tool.Name .. " | " .. self:GetFullName() .. ":" .. method .. "(" .. table.concat(parts, ", ") .. ")"
+if rlog[#rlog] ~= line then
+table.insert(rlog, line)
+if #rlog > 12 then table.remove(rlog, 1) end
+end
+if tool.Name == "Knife" then
+if state.reach and self.Name == "KnifeStabbed" then
+local ev = self.Parent and self.Parent:FindFirstChild("HandleTouched")
+if ev then task.spawn(stabAssist, ev) end
+end
+return
+end
+if not state.aimSheriff then return end
+local nm = self.Name:lower()
+if not (self:IsDescendantOf(tool) or nm:find("shoot") or nm:find("gun") or nm:find("beam") or nm:find("fire") or nm:find("shot")) then return end
+local target
+for _, p in ipairs(Players:GetPlayers()) do
+if p ~= lp and getRoleName(p) == "Murderer" then
+target = p
+break
+end
+end
+local tc = target and target.Character
+local r = tc and tc:FindFirstChild("HumanoidRootPart")
+local me = ch:FindFirstChild("Head") or ch:FindFirstChild("HumanoidRootPart")
+if not r or not me then return end
+local dest = r.Position + r.AssemblyLinearVelocity * cfg.lead
+if (dest - me.Position).Magnitude > 300 then return end
+local rp = RaycastParams.new()
+rp.FilterType = Enum.RaycastFilterType.Exclude
+rp.FilterDescendantsInstances = { ch, tc }
+if workspace:Raycast(me.Position, dest - me.Position, rp) then return end
+local idx
+for i = 1, args.n do
+local t = typeof(args[i])
+if t == "Vector3" or t == "CFrame" then idx = i end
+end
+if not idx then return end
+local isCF = typeof(args[idx]) == "CFrame"
+local old0 = isCF and args[idx].Position or args[idx]
+local o0 = (idx > 1 and typeof(args[idx - 1]) == "CFrame") and args[idx - 1].Position or me.Position
+local d0, d1 = old0 - o0, dest - o0
+if d0.Magnitude < 0.5 or d1.Magnitude < 0.5 then return end
+if math.deg(math.acos(math.clamp(d0.Unit:Dot(d1.Unit), -1, 1))) > cfg.aimFov then return end
+args[idx] = isCF and CFrame.new(dest) or dest
+table.insert(rlog, string.format("REDIR %.0f,%.0f,%.0f -> %.0f,%.0f,%.0f", old0.X, old0.Y, old0.Z, dest.X, dest.Y, dest.Z))
+if #rlog > 12 then table.remove(rlog, 1) end
+aimHits = aimHits + 1
+return args
+end
+local function installHook()
+if hookOk or not hookmetamethod then return end
+if getgenv().MM2Hooked3 then hookOk = true return end
+local ok = pcall(function()
+local old
+local function handler(self, ...)
+local m = getnamecallmethod()
+if (m == "InvokeServer" or m == "FireServer") and not checkcaller() then
+local fn = getgenv().MM2AimFn3
+if fn then
+local args = table.pack(...)
+local ok2, res = pcall(fn, self, m, args)
+if ok2 and res then return old(self, table.unpack(res, 1, res.n)) end
+end
+end
+return old(self, ...)
+end
+old = hookmetamethod(game, "__namecall", newcclosure and newcclosure(handler) or handler)
+end)
+getgenv().MM2Hooked3 = ok
+hookOk = ok
+end
+gui = NI("ScreenGui")
+gui.Name = "MM2HubV4"
+gui.ResetOnSpawn = false
+gui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+local main = NI("Frame")
+main.Size = U2(0, 200, 0, 310)
+main.Position = U2(0, 20, 0.5, -155)
+main.BackgroundColor3 = C3(24, 24, 28)
+main.BorderSizePixel = 0
+main.Parent = gui
+NI("UICorner", main).CornerRadius = UDim.new(0, 10)
+local title = NI("TextLabel")
+title.Size = U2(1, 0, 0, 32)
+title.BackgroundColor3 = C3(34, 34, 40)
+title.BorderSizePixel = 0
+title.Text = "MM2 Hub v4.8"
+title.TextColor3 = WH
+title.Font = FT.GothamBold
+title.TextSize = 14
+title.Parent = main
+NI("UICorner", title).CornerRadius = UDim.new(0, 10)
+local dragging, dragStart, startPos
+track(title.InputBegan:Connect(function(i)
+if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+dragging, dragStart, startPos = true, i.Position, main.Position
+end
+end))
+track(UIS.InputChanged:Connect(function(i)
+if dragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseMovement) then
+local d = i.Position - dragStart
+main.Position = U2(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+end
+end))
+track(UIS.InputEnded:Connect(function(i)
+if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+dragging = false
+end
+end))
+local list = NI("ScrollingFrame")
+list.Size = U2(1, -16, 1, -42)
+list.Position = U2(0, 8, 0, 38)
+list.BackgroundTransparency = 1
+list.BorderSizePixel = 0
+list.ScrollBarThickness = 3
+list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+list.CanvasSize = U2()
+list.Parent = main
+NI("UIListLayout", list).Padding = UDim.new(0, 6)
+local status = NI("TextLabel")
+status.Size = U2(1, -6, 0, 100)
+status.BackgroundColor3 = C3(18, 18, 22)
+status.BorderSizePixel = 0
+status.Text = "Assassino: ?\nXerife: ?\nMira Xerife: OFF"
+status.TextColor3 = WH
+status.Font = FT.Gotham
+status.TextSize = 12
+status.TextWrapped = true
+status.Parent = list
+NI("UICorner", status).CornerRadius = UDim.new(0, 6)
+local function button(text, cb)
+local b = NI("TextButton")
+b.Size = U2(1, -6, 0, 30)
+b.BackgroundColor3 = C3(44, 44, 52)
+b.BorderSizePixel = 0
+b.Text = text
+b.TextColor3 = WH
+b.Font = FT.Gotham
+b.TextSize = 13
+b.Parent = list
+NI("UICorner", b).CornerRadius = UDim.new(0, 6)
+track(b.Activated:Connect(function() cb(b) end))
+return b
+end
+local function toggle(label, key, onChange)
+local b
+local function paint()
+b.Text = label .. ": " .. (state[key] and "ON" or "OFF")
+b.BackgroundColor3 = state[key] and C3(46, 120, 80) or C3(44, 44, 52)
+end
+b = button(label, function()
+state[key] = not state[key]
+paint()
+if onChange then onChange(state[key]) end
+end)
+paint()
+end
+toggle("ESP Jogadores", "esp", function(on)
+if not on then for p in pairs(espObjs) do removeESP(p) end end
+end)
+toggle("ESP Arma", "gun", function(on) if not on then removeGunESP() end end)
+button("Pegar Arma", function(b)
+local ok = grabGun()
+b.Text = ok and "Arma pega" or "Sem arma no chão"
+task.delay(1.5, function() b.Text = "Pegar Arma" end)
+end)
+toggle("Speed", "speed")
+local function stepper(label, key, minV, maxV, step)
+local row = NI("Frame")
+row.Size = U2(1, -6, 0, 30)
+row.BackgroundTransparency = 1
+row.Parent = list
+local function mk(txt, x)
+local b = NI("TextButton")
+b.Size = U2(0, 34, 1, 0)
+b.Position = U2(x, 0, 0, 0)
+b.BackgroundColor3 = C3(44, 44, 52)
+b.BorderSizePixel = 0
+b.Text = txt
+b.TextColor3 = WH
+b.Font = FT.GothamBold
+b.TextSize = 16
+b.Parent = row
+NI("UICorner", b).CornerRadius = UDim.new(0, 6)
+return b
+end
+local minus, plus = mk("-", 0), mk("+", 1)
+plus.AnchorPoint = Vector2.new(1, 0)
+local lbl = NI("TextLabel")
+lbl.Size = U2(1, -76, 1, 0)
+lbl.Position = U2(0, 38, 0, 0)
+lbl.BackgroundTransparency = 1
+lbl.TextColor3 = WH
+lbl.Font = FT.Gotham
+lbl.TextSize = 12
+lbl.Parent = row
+local function refresh() lbl.Text = label .. ": " .. cfg[key] end
+local function bump(d) cfg[key] = math.max(minV, math.min(maxV, cfg[key] + d * step)) refresh() end
+track(minus.Activated:Connect(function() bump(-1) end))
+track(plus.Activated:Connect(function() bump(1) end))
+refresh()
+end
+stepper("Velocidade", "speed", 16, 80, 4)
+toggle("Mira Xerife (tiro)", "aimSheriff", function(on) if on then installHook() end end)
+stepper("Mira FOV (graus)", "aimFov", 10, 90, 5)
+toggle("Alcance da Faca", "reach", function(on) if on then installHook() end end)
+stepper("Alcance (studs)", "reach", 6, 30, 2)
+button("Copiar log do tiro", function(b)
+if setclipboard then pcall(setclipboard, table.concat(rlog, "\n")) end
+b.Text = #rlog .. " linhas copiadas"
+task.delay(1.5, function() b.Text = "Copiar log do tiro" end)
+end)
+toggle("Noclip", "noclip")
+toggle("Fly", "fly", function(on)
+local h = hum()
+if not on and h then h:ChangeState(Enum.HumanoidStateType.GettingUp) end
+end)
+toggle("Pulo Infinito", "infjump")
+toggle("Anti-AFK", "afk")
+task.spawn(function()
+while gui and gui.Parent do
+refreshRoles()
+local murd, sher
+local myRoot = hrp()
+for _, p in ipairs(Players:GetPlayers()) do
+local role = getRoleName(p)
+if role == "Murderer" then murd = p.DisplayName end
+if role == "Sheriff" then sher = p.DisplayName end
+if p ~= lp then
+local c = p.Character
+local root = c and c:FindFirstChild("HumanoidRootPart")
+local head = c and c:FindFirstChild("Head")
+if state.esp and root and head then
+local o = espObjs[p]
+if not o or not o.box.Parent or o.box.Adornee ~= root then
+removeESP(p)
+local box = NI("BoxHandleAdornment")
+box.Size = V3(4, 5.5, 2)
+box.AlwaysOnTop = true
+box.ZIndex = 5
+box.Transparency = 0.55
+box.Adornee = root
+box.Parent = gui
+local bb = NI("BillboardGui")
+bb.Size = U2(0, 160, 0, 20)
+bb.StudsOffset = V3(0, 3, 0)
+bb.AlwaysOnTop = true
+bb.Adornee = head
+bb.Parent = gui
+local t = NI("TextLabel")
+t.Size = U2(1, 0, 1, 0)
+t.BackgroundTransparency = 1
+t.Font = FT.GothamBold
+t.TextSize = 13
+t.TextStrokeTransparency = 0.4
+t.Parent = bb
+local hl = NI("Highlight")
+hl.FillTransparency = 0.6
+hl.OutlineTransparency = 0
+hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+hl.Adornee = c
+pcall(function() hl.Parent = c end)
+o = { box = box, bb = bb, text = t, hl = hl }
+espObjs[p] = o
+end
+local col = COLORS[role]
+o.box.Color3 = col
+o.hl.FillColor = col
+o.hl.OutlineColor = col
+o.text.TextColor3 = col
+local dist = myRoot and math.floor((root.Position - myRoot.Position).Magnitude) or 0
+o.text.Text = p.DisplayName .. " [" .. NAMES[role] .. "] " .. dist .. "m"
+else
+removeESP(p)
+end
+end
+end
+local aimInfo = (state.aimSheriff and "ON " or "OFF ") .. aimHits .. "x | faca " .. reachHits .. "x | hook " .. (hookOk and "ok" or ((state.aimSheriff or state.reach) and "NÃO" or "-")) .. " | log " .. #rlog
+status.Text = "Assassino: " .. (murd or "?") .. "\nXerife: " .. (sher or "?")
+.. "\nMira Xerife: " .. aimInfo
+if state.gun then
+local drop = findGun()
+if drop then
+if not gunObj or not gunObj.box.Parent or gunObj.box.Adornee ~= drop then
+removeGunESP()
+local box = NI("BoxHandleAdornment")
+box.Size = drop.Size + V3(0.5, 0.5, 0.5)
+box.AlwaysOnTop = true
+box.ZIndex = 5
+box.Transparency = 0.3
+box.Color3 = C3(255, 215, 0)
+box.Adornee = drop
+box.Parent = gui
+gunObj = { box = box }
+end
+else
+removeGunESP()
+end
+end
+task.wait(0.6)
+end
+end)
+getgenv().MM2HubUnload = function()
+getgenv().MM2AimFn = nil
+getgenv().MM2AimFn2 = nil
+getgenv().MM2AimFn3 = nil
+clearESP()
+for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+if gui then gui:Destroy() end
+gui = nil
+end
+local bubble = NI("TextButton")
+bubble.Name = "MinBubble"
+bubble.Size = U2(0, 46, 0, 46)
+bubble.AnchorPoint = Vector2.new(1, 0)
+bubble.Position = U2(1, -12, 0, 12)
+bubble.BackgroundColor3 = C3(46, 120, 80)
+bubble.BorderSizePixel = 0
+bubble.Text = "MM2"
+bubble.TextColor3 = WH
+bubble.Font = FT.GothamBold
+bubble.TextSize = 13
+bubble.Visible = false
+bubble.Parent = gui
+NI("UICorner", bubble).CornerRadius = UDim.new(1, 0)
+local function setMin(min)
+main.Visible = not min
+bubble.Visible = min
+end
+local function isTap(i)
+return i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1
+end
+local function isMove(i)
+return i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseMovement
+end
+local bDrag, bMoved, bStart, bPos = false, false, nil, nil
+track(bubble.InputBegan:Connect(function(i)
+if isTap(i) then
+bDrag, bMoved, bStart, bPos = true, false, i.Position, bubble.Position
+end
+end))
+track(UIS.InputChanged:Connect(function(i)
+if bDrag and isMove(i) then
+local d = i.Position - bStart
+if d.Magnitude > 8 then bMoved = true end
+if bMoved then
+bubble.Position = U2(bPos.X.Scale, bPos.X.Offset + d.X, bPos.Y.Scale, bPos.Y.Offset + d.Y)
+end
+end
+end))
+track(UIS.InputEnded:Connect(function(i)
+if isTap(i) then bDrag = false end
+end))
+track(bubble.Activated:Connect(function()
+if not bMoved then setMin(false) end
+end))
+local minBtn = NI("TextButton")
+minBtn.Size = U2(0, 28, 0, 24)
+minBtn.Position = U2(1, -32, 0, 4)
+minBtn.BackgroundColor3 = C3(60, 60, 70)
+minBtn.BorderSizePixel = 0
+minBtn.Text = "-"
+minBtn.TextColor3 = WH
+minBtn.Font = FT.GothamBold
+minBtn.TextSize = 16
+minBtn.Parent = title
+NI("UICorner", minBtn).CornerRadius = UDim.new(0, 6)
+track(minBtn.Activated:Connect(function() setMin(true) end))
+button("Minimizar", function() setMin(true) end)
+button("Descarregar (apaga tudo)", function() getgenv().MM2HubUnload() end)
